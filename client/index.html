@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a1710">
+<meta name="description" content="USER HUNTER — EXTREME. A tactical stealth-hunting game: hide, track, tag, escape.">
+<title>USER HUNTER — EXTREME</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a1710'/%3E%3Ccircle cx='32' cy='32' r='17' fill='none' stroke='%23b6f09c' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%23b6f09c'/%3E%3Cpath d='M32 4v14M32 46v14M4 32h14M46 32h14' stroke='%23b6f09c' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+
+<div id="game-container" aria-label="Game viewport"></div>
+<div id="vignette"></div>
+<div id="damage-flash"></div>
+
+<!-- ============ HUD ============ -->
+<div id="hud" class="hidden">
+  <div id="hud-top">
+    <div id="hud-role" class="hud-chip"><span id="hud-role-label">RUNNER</span><span id="hud-role-sub">Stay unseen</span></div>
+    <div id="hud-timer-wrap">
+      <div id="hud-timer">5:00</div>
+      <div id="hud-phase">HUNTER RELEASED IN 8</div>
+    </div>
+    <div id="hud-right-top">
+      <div class="hud-chip" id="hud-alive"><span class="chip-num" id="hud-alive-num">0</span><span>RUNNERS<br>ACTIVE</span></div>
+      <button id="btn-pause" class="icon-btn" aria-label="Pause / menu">II</button>
+      <button id="btn-mute-hud" class="icon-btn" aria-label="Toggle sound">♪</button>
+    </div>
+  </div>
+
+  <div id="detection-wrap" title="Detection">
+    <div id="detection-eye">◉</div>
+    <div id="detection-bar"><div id="detection-fill"></div></div>
+    <div id="detection-label">UNSEEN</div>
+  </div>
+
+  <div id="sound-indicator" class="hidden"><span id="sound-arrow">▲</span><span id="sound-label">FOOTSTEPS</span></div>
+  <div id="center-banner" class="hidden"></div>
+  <div id="event-feed" aria-live="polite"></div>
+
+  <div id="hud-bottom">
+    <div id="radar-wrap">
+      <canvas id="radar" width="168" height="168"></canvas>
+      <div id="radar-label">RADAR</div>
+    </div>
+    <div id="hud-status">
+      <div class="meter-row"><span>STAMINA</span><div class="meter"><div id="stamina-fill"></div></div></div>
+      <div class="meter-row"><span id="tag-meter-label">TAG</span><div class="meter"><div id="tag-fill"></div></div></div>
+      <div id="hud-state-line"><span id="hud-camo" class="state-tag hidden">CAMO</span><span id="hud-jammed" class="state-tag warn hidden">JAMMED</span><span id="hud-boost" class="state-tag hidden">BOOST</span><span id="hud-weather" class="state-tag dim">CLEAR · DAY</span></div>
+    </div>
+    <div id="item-slots">
+      <button class="item-slot" data-item="decoy"><span class="item-key">1</span><span class="item-name">DECOY</span><span class="item-cd"></span></button>
+      <button class="item-slot" data-item="boost"><span class="item-key">2</span><span class="item-name">BOOST</span><span class="item-cd"></span></button>
+      <button class="item-slot" data-item="jammer"><span class="item-key">3</span><span class="item-name">JAMMER</span><span class="item-cd"></span></button>
+    </div>
+  </div>
+
+  <!-- Mobile controls -->
+  <div id="mobile-controls">
+    <div id="joystick"><div id="joystick-knob"></div></div>
+    <div id="mobile-buttons">
+      <button class="m-btn big" id="m-tag">TAG</button>
+      <button class="m-btn" id="m-item">ITEM</button>
+      <button class="m-btn toggle" id="m-sprint">SPRINT</button>
+      <button class="m-btn toggle" id="m-crouch">CROUCH</button>
+      <button class="m-btn toggle" id="m-flash">LIGHT</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pause overlay -->
+<div id="pause-overlay" class="overlay hidden">
+  <div class="panel narrow">
+    <h2>PAUSED</h2>
+    <p class="muted" id="pause-note">Take a breath. The city waits.</p>
+    <button class="btn primary" id="btn-resume">RESUME</button>
+    <button class="btn" id="btn-pause-settings">SETTINGS</button>
+    <button class="btn danger" id="btn-quit-match">QUIT MATCH</button>
+  </div>
+</div>
+
+<!-- ============ SCREENS ============ -->
+<main id="screens">
+
+  <!-- MENU -->
+  <section id="screen-menu" class="screen active">
+    <header class="brand">
+      <div class="brand-mark" aria-hidden="true"><span></span></div>
+      <div>
+        <h1>USER HUNTER</h1>
+        <p class="brand-sub">E X T R E M E <span class="brand-dot">·</span> STEALTH HUNTING PROTOCOL</p>
+      </div>
+    </header>
+
+    <div id="profile-strip" class="panel strip">
+      <div id="profile-avatar"></div>
+      <div class="profile-meta">
+        <div id="profile-name-display">—</div>
+        <div id="profile-level-display" class="muted">Level 1 · 0 XP</div>
+        <div class="xp-bar"><div id="xp-fill"></div></div>
+      </div>
+      <button class="btn small" id="btn-edit-profile">EDIT PROFILE</button>
+    </div>
+
+    <div class="mode-grid">
+      <button class="mode-card" id="mode-offline-runner">
+        <span class="mode-tag">OFFLINE</span>
+        <span class="mode-title">RUNNER</span>
+        <span class="mode-desc">You + AI teammates vs. the AI Hunter. Hide in camo, break line of sight, reach extraction.</span>
+        <span class="mode-cta">DEPLOY →</span>
+      </button>
+      <button class="mode-card hunter" id="mode-offline-hunter">
+        <span class="mode-tag danger">OFFLINE</span>
+        <span class="mode-title">HUNTER</span>
+        <span class="mode-desc">Track AI runners by sound, footprints and radar pings. Tag every one before extraction opens.</span>
+        <span class="mode-cta">HUNT →</span>
+      </button>
+      <button class="mode-card online" id="mode-online">
+        <span class="mode-tag">ONLINE · UP TO 10</span>
+        <span class="mode-title">MULTIPLAYER</span>
+        <span class="mode-desc">Quick match or a private room with a code. One hunter, everyone else runs.</span>
+        <span class="mode-cta">ENTER LOBBY →</span>
+      </button>
+    </div>
+
+    <div id="online-panel" class="panel hidden">
+      <h3>ONLINE</h3>
+      <div class="row wrap">
+        <button class="btn primary" id="btn-quick-match">QUICK MATCH</button>
+        <button class="btn" id="btn-create-room">CREATE PRIVATE ROOM</button>
+      </div>
+      <div class="row">
+        <input id="join-code" maxlength="8" placeholder="ROOM CODE" autocomplete="off" spellcheck="false">
+        <button class="btn" id="btn-join-room">JOIN</button>
+      </div>
+      <p class="muted small" id="online-status">Server-authoritative. Your progress syncs to your profile.</p>
+    </div>
+
+    <nav class="menu-nav">
+      <button class="btn ghost" id="btn-howto">HOW TO PLAY</button>
+      <button class="btn ghost" id="btn-leaderboard">LEADERBOARD</button>
+      <button class="btn ghost" id="btn-achievements">ACHIEVEMENTS</button>
+      <button class="btn ghost" id="btn-settings">SETTINGS</button>
+    </nav>
+    <footer class="menu-foot">Non-lethal tagging · No accounts, no downloads · Works offline after first load</footer>
+  </section>
+
+  <!-- PROFILE SETUP -->
+  <section id="screen-profile" class="screen">
+    <div class="panel narrow center-panel">
+      <h2>OPERATIVE PROFILE</h2>
+      <p class="muted">Pick a callsign and a suit colour. Stored on this device; shared with your room online.</p>
+      <label class="field"><span>CALLSIGN</span>
+        <input id="profile-name-input" maxlength="16" placeholder="e.g. GHOST-7" autocomplete="off">
+      </label>
+      <div class="field"><span>SUIT COLOUR</span><div id="color-swatches"></div></div>
+      <div id="profile-preview"><div id="preview-avatar"></div><span id="preview-name">GHOST</span></div>
+      <button class="btn primary" id="btn-save-profile">SAVE PROFILE</button>
+      <button class="btn ghost" data-back="menu">BACK</button>
+    </div>
+  </section>
+
+  <!-- LOBBY -->
+  <section id="screen-lobby" class="screen">
+    <div class="panel center-panel">
+      <h2>LOBBY</h2>
+      <div class="room-code-row">
+        <span class="muted">ROOM CODE</span>
+        <strong id="lobby-code">····</strong>
+        <button class="btn small" id="btn-copy-code">COPY</button>
+      </div>
+      <p class="muted small" id="lobby-hint">Share the code. The host starts when everyone is ready. One player is chosen as Hunter.</p>
+      <ul id="lobby-players"></ul>
+      <div class="row wrap">
+        <button class="btn" id="btn-ready">READY</button>
+        <button class="btn primary hidden" id="btn-start-game">START HUNT</button>
+        <button class="btn danger" id="btn-leave-room">LEAVE</button>
+      </div>
+      <p class="muted small" id="lobby-status"></p>
+    </div>
+  </section>
+
+  <!-- GAME OVER -->
+  <section id="screen-gameover" class="screen">
+    <div class="panel center-panel">
+      <div id="gameover-kicker">ROUND COMPLETE</div>
+      <h2 id="gameover-title">—</h2>
+      <p id="gameover-sub" class="muted"></p>
+      <div id="gameover-xp" class="xp-gain"></div>
+      <div id="gameover-achievements"></div>
+      <h3>RESULTS</h3>
+      <table class="results-table"><thead><tr><th>#</th><th>OPERATIVE</th><th>ROLE</th><th>OUTCOME</th><th>XP</th></tr></thead><tbody id="gameover-results"></tbody></table>
+      <div class="row wrap">
+        <button class="btn primary" id="btn-play-again">PLAY AGAIN</button>
+        <button class="btn" id="btn-gameover-menu">MAIN MENU</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- LEADERBOARD -->
+  <section id="screen-leaderboard" class="screen">
+    <div class="panel center-panel">
+      <h2>LEADERBOARD</h2>
+      <p class="muted small" id="leaderboard-source">Local records on this device.</p>
+      <table class="results-table"><thead><tr><th>#</th><th>OPERATIVE</th><th>XP</th><th>TAGS</th><th>ESCAPES</th><th>ROUNDS</th></tr></thead><tbody id="leaderboard-body"></tbody></table>
+      <button class="btn ghost" data-back="menu">BACK</button>
+    </div>
+  </section>
+
+  <!-- ACHIEVEMENTS -->
+  <section id="screen-achievements" class="screen">
+    <div class="panel center-panel">
+      <h2>ACHIEVEMENTS</h2>
+      <ul id="achievement-list"></ul>
+      <button class="btn ghost" data-back="menu">BACK</button>
+    </div>
+  </section>
+
+  <!-- HOW TO PLAY -->
+  <section id="screen-howto" class="screen">
+    <div class="panel center-panel scroll-panel">
+      <h2>HOW TO PLAY</h2>
+      <div class="howto-grid">
+        <div><h3>🏃 RUNNERS</h3><p>Survive until extraction opens in the final phase, then reach a glowing ring. Crouch in bushes and parks for camouflage. Sprinting is loud — the Hunter hears it and your footprints give you away.</p></div>
+        <div><h3>🎯 HUNTER</h3><p>You are released after a short head start. Follow sound pings, footprints and the radar. Get close and press TAG — it's non-lethal, they are simply out. Tag everyone before they escape.</p></div>
+        <div><h3>⌨ CONTROLS</h3><p><b>WASD / arrows</b> move · <b>drag / click canvas</b> look · <b>Shift</b> sprint · <b>C</b> crouch · <b>F</b> flashlight · <b>E / Space</b> tag · <b>1/2/3</b> items · <b>Esc</b> pause. On mobile: joystick + buttons, drag right side to look.</p></div>
+        <div><h3>🧰 ITEMS</h3><p><b>Decoy</b> throws a fake sound. <b>Boost</b> is a short speed burst. <b>Jammer</b> blinds radar and dulls the Hunter's senses for a few seconds.</p></div>
+        <div><h3>🌧 CONDITIONS</h3><p>Night, rain and fog shrink the Hunter's vision — but your flashlight makes you visible from far away. Lamps mark the streets; parks hide you.</p></div>
+        <div><h3>⭐ PROGRESSION</h3><p>Earn XP for surviving, escaping, tagging and winning. Level up and unlock achievements. Online results sync to the server leaderboard.</p></div>
+      </div>
+      <button class="btn ghost" data-back="menu">BACK</button>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="screen-settings" class="screen">
+    <div class="panel narrow center-panel">
+      <h2>SETTINGS</h2>
+      <label class="field"><span>GRAPHICS QUALITY</span>
+        <select id="set-quality">
+          <option value="low">Low — fastest (older phones)</option>
+          <option value="med">Medium — balanced</option>
+          <option value="high">High — shadows &amp; dense rain</option>
+        </select>
+      </label>
+      <label class="field"><span>AI DIFFICULTY (OFFLINE)</span>
+        <select id="set-difficulty">
+          <option value="easy">Easy</option>
+          <option value="normal">Normal</option>
+          <option value="hard">Hard</option>
+          <option value="extreme">Extreme</option>
+        </select>
+      </label>
+      <label class="field"><span>OFFLINE ROUND LENGTH</span>
+        <select id="set-round">
+          <option value="180">3 minutes</option>
+          <option value="300">5 minutes (standard)</option>
+          <option value="420">7 minutes</option>
+        </select>
+      </label>
+      <label class="field"><span>CAMERA SENSITIVITY <b id="sens-value"></b></span>
+        <input type="range" id="set-sensitivity" min="0.4" max="2" step="0.1">
+      </label>
+      <label class="check-field"><input type="checkbox" id="set-muted"> Mute all sound</label>
+      <label class="check-field"><input type="checkbox" id="set-weather-random" checked> Random weather &amp; time of day (offline)</label>
+      <button class="btn primary" id="btn-save-settings">SAVE</button>
+      <button class="btn ghost" data-back="menu">BACK</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="hidden" role="status"></div>
+<div id="fatal-error" class="hidden">
+  <div class="panel narrow">
+    <h2>3D ENGINE FAILED TO LOAD</h2>
+    <p>The Three.js library could not be downloaded from the CDN (unpkg.com). Check your internet connection and reload. Offline play still needs this one-time download; after that it is cached.</p>
+    <button class="btn primary" onclick="location.reload()">RELOAD</button>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  // Visible fallback if the CDN import of three.js fails inside the module graph.
+  window.__uhBootTimer = setTimeout(function () {
+    if (!window.__uhBooted) document.getElementById('fatal-error').classList.remove('hidden');
+  }, 12000);
+</script>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>
