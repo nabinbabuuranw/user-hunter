@@ -2,7 +2,7 @@
 import { generateCity, inCamo, dist } from '/shared/city.js';
 import {
   AVATAR_COLORS, ITEMS, XP, ACHIEVEMENTS, levelForXp,
-  TAG_RANGE, TAG_COOLDOWN_MS, HUNTER_RELEASE_DELAY_S, EXTRACTION,
+  TAG_RANGE, TAG_COOLDOWN_MS, HIDE_SECONDS, EXTRACTION,
 } from '/shared/constants.js';
 import { createAvatar, animateAvatar, moveEntity } from './player.js';
 import { AIHunter, AIRunner, canSee, hearingRange } from './ai.js';
@@ -68,7 +68,8 @@ export class OfflineGame {
     const { cityScene, weather, hud, settings, profile } = this.ctx;
     this.mode = mode;
     this.city = cityScene.city || generateCity();
-    this.roundSeconds = settings.roundSeconds || 300;
+    this.roundSeconds = settings.roundSeconds || 360;
+    this.hideSeconds = HIDE_SECONDS;
     this.timeLeft = this.roundSeconds;
     this.elapsed = 0; this.now = 0;
     this.hunterReleased = false; this.extractionOpen = false; this.over = false;
@@ -85,7 +86,7 @@ export class OfflineGame {
     this.entities = [];
     const mk = (id, name, color, role, spawn, isLocal) => {
       const e = {
-        id, name, color, role, state: 'alive', x: spawn.x, z: spawn.z, yaw: Math.random() * 6.28,
+        id, name, color, role, originalRole: role, state: 'alive', x: spawn.x, z: spawn.z, yaw: Math.random() * 6.28,
         crouch: false, sprint: false, flashlight: false, jammed: false,
         vx: 0, vz: 0, tags: 0, survived: 0, isLocal: !!isLocal, lockYaw: !!isLocal,
         boostUntil: 0, jamUntil: 0, cooldowns: { decoy: 0, boost: 0, jammer: 0 }, stepAcc: 0, printAcc: 0,
@@ -109,6 +110,8 @@ export class OfflineGame {
     }
     this.runners = this.entities.filter(e => e.role === 'runner');
     this.hunterBrain = mode === 'runner' ? new AIHunter(this.hunter, this.city, settings.difficulty) : null;
+    this.hunterBrains = new Map(); // converted AI hiders -> seeker brains
+    if (this.hunterBrain) this.hunterBrains.set(this.hunter.id, this.hunterBrain);
     this.runnerBrains = new Map();
     for (const r of this.runners) if (!r.isLocal) this.runnerBrains.set(r.id, new AIRunner(r, this.city, settings.difficulty));
 
@@ -119,10 +122,10 @@ export class OfflineGame {
     this.ctx.chaseCam.snap(this.player, this.ctx.input.camYaw);
     hud.setRole(this.player.role);
     hud.show();
-    hud.banner(mode === 'hunter' ? '🎯 YOU ARE THE HUNTER' : '🏃 YOU ARE A RUNNER', 2600);
+    hud.banner(mode === 'hunter' ? '👁 YOU ARE THE SEEKER' : '🙈 YOU ARE A HIDER', 2600);
     hud.feed(mode === 'hunter'
-      ? `Runners get ${HUNTER_RELEASE_DELAY_S}s head start. Track sound & footprints.`
-      : `Hunter releases in ${HUNTER_RELEASE_DELAY_S}s. Get to cover!`, 'amber');
+      ? `Hide phase: you are blinded for ${this.hideSeconds}s. Then find everyone!`
+      : `Hide phase ${this.hideSeconds}s — run anywhere and hide! Seeker is blinded.`, 'amber');
     this.running = true; this.paused = false;
     this._last = performance.now();
     this._raf = requestAnimationFrame(t => this._frame(t));
@@ -133,6 +136,7 @@ export class OfflineGame {
   }
   stop() {
     this.running = false;
+    document.getElementById('blind-overlay')?.classList.add('hidden');
     if (this._raf) cancelAnimationFrame(this._raf);
     if (this.entities) for (const e of this.entities) {
       this.ctx.cityScene.scene.remove(e.mesh);
@@ -151,14 +155,15 @@ export class OfflineGame {
   }
   _update(dt) {
     const { hud, audio, weather, input, chaseCam, cityScene, footprints } = this.ctx;
-    this.now += dt; this.elapsed += dt; this.timeLeft -= dt;
+    this.now += dt; this.elapsed += dt; if (this.hunterReleased) this.timeLeft -= dt;
     const now = this.now, p = this.player;
 
-    if (!this.hunterReleased && this.elapsed >= HUNTER_RELEASE_DELAY_S) {
+    if (!this.hunterReleased && this.elapsed >= this.hideSeconds) {
       this.hunterReleased = true;
-      if (this.hunterBrain) this.hunterBrain.released = true;
-      hud.banner('⚠ HUNTER RELEASED', 2200); audio.hunterReleased();
-      hud.feed('The Hunter is loose!', 'danger');
+      for (const b of this.hunterBrains.values()) b.released = true;
+      hud.banner(p.role === 'hunter' ? '👁 SEEK! FIND THE HIDERS' : '⚠ SEEKER IS COMING', 2200);
+      audio.hunterReleased();
+      hud.feed('Hide phase over — the seeker is loose!', 'danger');
     }
     if (!this.extractionOpen && this.timeLeft <= this.extractionUnlockLeft) {
       this.extractionOpen = true;
@@ -183,51 +188,59 @@ export class OfflineGame {
     this._locomotionFx(p, pSpeed, dt, true);
 
     // ---- AI ----
+    const seekers = this.entities.filter(e => e.role === 'hunter' && e.state === 'alive');
+    const nearestSeeker = seekers.length
+      ? seekers.reduce((a, b) => (dist(p, a) < dist(p, b) ? a : b)) : this.hunter;
     const ctxAI = {
-      city: this.city, runners: this.runners, hunter: this.hunter,
+      city: this.city,
+      runners: this.runners.filter(r => r.role === 'runner'),
+      hunter: nearestSeeker, seekers,
       hunterReleased: this.hunterReleased, visionRange: weather.visionRange(),
-      footprints: footprints.trail, now, survivalTime: this.elapsed,
+      footprints: footprints.trail, now, survivalTime: Math.max(0, this.elapsed - this.hideSeconds),
       extractionOpen: this.extractionOpen, extractionZones: this.city.extractionZones,
       onBoost: e => hud.feed(`${e.name} used a speed boost`),
     };
     let hunterInfo = { awareness: 0, targetId: null };
-    if (this.hunterBrain) {
-      hunterInfo = this.hunterBrain.update(dt, ctxAI);
-      this._locomotionFx(this.hunter, this.hunterBrain.speed, dt, false);
-      if (this.hunter.sprint && dist(this.hunter, p) < 30) this.hunterRevealUntil = now + 1.2;
+    for (const [id, brain] of this.hunterBrains) {
+      const seeker = this.entities.find(e => e.id === id);
+      if (!seeker || seeker.isLocal) continue;
+      const info = brain.update(dt, ctxAI);
+      if (seeker === nearestSeeker) hunterInfo = info;
+      this._locomotionFx(seeker, brain.speed, dt, false);
+      if (seeker.sprint && dist(seeker, p) < 34) this.hunterRevealUntil = now + 1.2;
+      // AI seekers catch hiders on contact
+      if (this.hunterReleased && now >= (seeker._tagAt || 0)) {
+        const prey = this.runners.find(r => r.role === 'runner' && r.state === 'alive' && dist(seeker, r) <= TAG_RANGE);
+        if (prey) { seeker._tagAt = now + TAG_COOLDOWN_MS / 1000; this._tagRunner(seeker, prey); }
+      }
     }
-    for (const [id, brain] of this.runnerBrains) {
+    for (const [id, brain] of [...this.runnerBrains]) {
       const r = this.entities.find(e => e.id === id);
+      if (!r || r.role !== 'runner') continue;
       const px = r.x, pz = r.z;
       brain.update(dt, ctxAI);
       r.vx = dt > 0 ? (r.x - px) / dt : 0; r.vz = dt > 0 ? (r.z - pz) / dt : 0;
       this._locomotionFx(r, brain.speed, dt, false);
-      // AI hunter tags AI runners on contact
-      if (this.hunterBrain && this.hunterReleased && r.state === 'alive' &&
-          dist(this.hunter, r) <= TAG_RANGE && now >= (this._aiTagAt || 0)) {
-        this._aiTagAt = now + TAG_COOLDOWN_MS / 1000;
-        this._tagRunner(this.hunter, r);
-      }
     }
     // player-hunter proximity reveal for radar/sound
     if (p.role === 'runner' && this.hunterReleased) {
-      const dH = dist(p, this.hunter);
+      const dH = dist(p, nearestSeeker);
       audio.heartbeat(dt, Math.max(0, 1 - dH / 26));
       this.detection = hunterInfo.targetId === 'you' ? hunterInfo.awareness
         : Math.max(0, this.detection - dt * 0.4);
-      if (this.hunter.sprint && dH < 34) {
-        hud.soundCue(this.hunter.x - p.x, this.hunter.z - p.z, input.camYaw, 'HUNTER SPRINTING');
+      if (nearestSeeker.sprint && dH < 38) {
+        hud.soundCue(nearestSeeker.x - p.x, nearestSeeker.z - p.z, input.camYaw, 'SEEKER SPRINTING');
       }
     } else if (p.role === 'hunter') {
       // detection meter = closest runner visibility / sound
       let best = 0;
       for (const r of this.runners) {
-        if (r.state !== 'alive') continue;
+        if (r.state !== 'alive' || r.role !== 'runner') continue;
         const v = canSee(p, r, ctxAI, 1);
         if (v.seen) best = Math.max(best, 1 - v.d / Math.max(1, v.range));
         else if (dist(p, r) < hearingRange(r) && r.sprint) {
           best = Math.max(best, 0.45);
-          hud.soundCue(r.x - p.x, r.z - p.z, input.camYaw, 'RUNNER SPRINTING');
+          hud.soundCue(r.x - p.x, r.z - p.z, input.camYaw, 'HIDER SPRINTING');
           if (!r.jammed) hud.ping(r.x, r.z, 'sound');
         }
       }
@@ -238,7 +251,7 @@ export class OfflineGame {
     for (const e of this.entities) {
       e.jammed = now < e.jamUntil;
       if (e.role === 'runner' && e.state === 'alive') {
-        e.survived += dt;
+        if (this.hunterReleased) e.survived += dt;
         if (this.extractionOpen && this.city.extractionZones.some(z => dist(e, z) <= z.r))
           this._escape(e);
       }
@@ -246,19 +259,29 @@ export class OfflineGame {
     footprints.update(now);
     // spectate nearest living teammate after being tagged
     const camTarget = p.state === 'alive' ? p
-      : this.runners.filter(r => r.state === 'alive').sort((a, b) => dist(p, a) - dist(p, b))[0] || p;
+      : this.runners.filter(r => r.state === 'alive' && r.role === 'runner')
+          .sort((a, b) => dist(p, a) - dist(p, b))[0] || p;
     weather.update(dt, camTarget);
     weather.followSun({ x: camTarget.x, y: 0, z: camTarget.z });
     chaseCam.update(dt, camTarget, input.camYaw, input.camPitch, this.city.buildings);
     for (const e of this.entities) animateAvatar(e, dt, e.isLocal ? pSpeed : (this._speedOf(e)));
 
     // ---- HUD ----
-    const alive = this.runners.filter(r => r.state === 'alive').length;
+    const alive = this.runners.filter(r => r.state === 'alive' && r.role === 'runner').length;
     const phaseText = !this.hunterReleased
-      ? `HUNTER RELEASED IN ${Math.ceil(HUNTER_RELEASE_DELAY_S - this.elapsed)}`
-      : this.extractionOpen ? 'EXTRACTION OPEN' : `EXTRACTION IN ${Math.ceil(this.timeLeft - this.extractionUnlockLeft)}s`;
+      ? (p.role === 'hunter' ? `🙈 BLINDED — SEEK IN ${Math.ceil(this.hideSeconds - this.elapsed)}s`
+                             : `🙈 HIDE! SEEKER IN ${Math.ceil(this.hideSeconds - this.elapsed)}s`)
+      : this.extractionOpen ? 'EXTRACTION OPEN' : `HIDERS LEFT ${alive} · EXTRACTION IN ${Math.max(0, Math.ceil(this.timeLeft - this.extractionUnlockLeft))}s`;
+    const blind = document.getElementById('blind-overlay');
+    if (blind) {
+      const showBlind = !this.hunterReleased && p.role === 'hunter';
+      blind.classList.toggle('hidden', !showBlind);
+      if (showBlind) document.getElementById('blind-count').textContent =
+        String(Math.max(0, Math.ceil(this.hideSeconds - this.elapsed)));
+    }
     hud.update({
-      timeLeft: this.timeLeft, phaseText, aliveCount: alive,
+      timeLeft: this.hunterReleased ? this.timeLeft : Math.max(0, this.hideSeconds - this.elapsed),
+      phaseText, aliveCount: alive,
       stamina: this.stamina,
       tagReady: p.role === 'hunter' ? 1 - Math.max(0, this.tagReadyAt - now) / (TAG_COOLDOWN_MS / 1000) : (this.extractionOpen ? 1 : 0.35),
       detection: this.detection,
@@ -267,11 +290,15 @@ export class OfflineGame {
       cooldowns: Object.fromEntries(Object.entries(p.cooldowns).map(([k, until]) => [k, Math.max(0, (until - now) * 1000)])),
     });
     const radarEntities = this.entities.filter(e => {
-      if (e.isLocal) return false;
-      if (e.role === 'hunter') return now < this.hunterRevealUntil && !p.jammed;
+      if (e.isLocal || e.state === 'escaped') return false;
+      if (e.role === 'hunter') {
+        // fellow seekers always show; enemy seeker only when revealed by noise
+        return p.role === 'hunter' || (now < this.hunterRevealUntil && !p.jammed);
+      }
+      // hiders: teammates see each other; seekers only via sight/sprint noise
       return p.role === 'hunter'
-        ? (e.state !== 'alive' || canSee(p, e, ctxAI, 1).seen)
-        : true; // runners see teammates
+        ? (canSee(p, e, ctxAI, 1).seen || (e.sprint && dist(p, e) < 42 && !e.jammed))
+        : true;
     });
     hud.drawRadar({
       player: p, camYaw: input.camYaw, entities: radarEntities,
@@ -279,15 +306,12 @@ export class OfflineGame {
     });
 
     // ---- end conditions ----
-    const anyAlive = this.runners.some(r => r.state === 'alive');
+    const anyAlive = this.runners.some(r => r.state === 'alive' && r.role === 'runner');
     if (!anyAlive) this._finish(this.runners.some(r => r.state === 'escaped') ? 'runners' : 'hunter');
-    else if (this.timeLeft <= 0) this._finish('runners'); // survived the clock
-    else if (p.state === 'tagged' && this.mode === 'runner' && !this.runners.some(r => r.state === 'alive' && !r.isLocal))
-      this._finish('hunter');
+    else if (this.hunterReleased && this.timeLeft <= 0) this._finish('runners'); // survived the clock
   }
   _speedOf(e) {
-    if (e === this.hunter && this.hunterBrain) return this.hunterBrain.speed;
-    return this.runnerBrains.get(e.id)?.speed || 0;
+    return this.hunterBrains.get(e.id)?.speed ?? this.runnerBrains.get(e.id)?.speed ?? 0;
   }
   _locomotionFx(e, speed, dt, isLocal) {
     if (e.state !== 'alive' || speed < 0.6) return;
@@ -300,7 +324,7 @@ export class OfflineGame {
       // sprinting AI pings the player's radar (unless jammed)
       if (!isLocal && e.sprint && !e.jammed && dist(e, this.player) < 44)
         this.ctx.hud.ping(e.x, e.z, 'sound');
-      if (e === this.hunter && e.sprint) this.hunterRevealUntil = this.now + 1.4;
+      if (e.role === 'hunter' && e.sprint) this.hunterRevealUntil = this.now + 1.4;
     }
     if (e.printAcc >= 1.35 && e.role === 'runner') {
       e.printAcc = 0;
@@ -320,14 +344,14 @@ export class OfflineGame {
       return;
     }
     if (a === 'tag') {
-      if (p.role !== 'hunter') { hud.feed('Only the Hunter can tag. Reach extraction!', 'amber'); return; }
-      if (!this.hunterReleased) { hud.feed('Wait for release…', 'amber'); return; }
+      if (p.role !== 'hunter') { hud.feed('Only seekers can catch. Hide or reach extraction!', 'amber'); return; }
+      if (!this.hunterReleased) { hud.feed('Still blinded — hide phase…', 'amber'); return; }
       if (now < this.tagReadyAt) return;
       this.tagReadyAt = now + TAG_COOLDOWN_MS / 1000;
       let best = null, bd = TAG_RANGE;
-      for (const r of this.runners) if (r.state === 'alive' && dist(p, r) <= bd) { bd = dist(p, r); best = r; }
+      for (const r of this.runners) if (r.state === 'alive' && r.role === 'runner' && dist(p, r) <= bd) { bd = dist(p, r); best = r; }
       if (best) this._tagRunner(p, best);
-      else { audio.click(); hud.feed('No runner in tag range', 'amber'); }
+      else { audio.click(); hud.feed('No hider in catch range', 'amber'); }
       return;
     }
     if (ITEMS[a]) this._useItem(a);
@@ -343,31 +367,47 @@ export class OfflineGame {
     if (item === 'jammer') {
       p.jamUntil = now + ITEMS.jammer.durationMs / 1000; audio.jammer();
       hud.feed('📡 Jammer active — radar & senses dulled');
-      if (this.hunterBrain) this.hunterBrain.awareness *= 0.35;
+      for (const b of this.hunterBrains.values()) b.awareness *= 0.35;
     }
     if (item === 'decoy') {
       const dx = p.x + Math.sin(p.yaw) * 16, dz = p.z + Math.cos(p.yaw) * 16;
       audio.decoy(); hud.ping(dx, dz, 'decoy');
       hud.feed('🔊 Decoy thrown');
-      if (this.hunterBrain) this.hunterBrain.hear(dx, dz, 0.95, now);
-      else for (const b of this.runnerBrains.values()) { /* runners scatter from decoy noise */ void b; }
+      for (const b of this.hunterBrains.values()) b.hear(dx, dz, 0.95, now);
     }
   }
   _tagRunner(hunter, runner) {
-    runner.state = 'tagged'; hunter.tags++;
-    const { hud, audio } = this.ctx;
+    // Caught hiders JOIN the seekers — nobody spectates.
+    runner.role = 'hunter';
+    runner.state = 'alive';
+    runner.crouch = false;
+    hunter.tags++;
+    const { hud, audio, cityScene, settings } = this.ctx;
     hud.ping(runner.x, runner.z, 'tag');
+    // rebuild avatar with seeker styling
+    cityScene.scene.remove(runner.mesh);
+    runner.mesh = createAvatar(runner, { isLocal: runner.isLocal });
+    cityScene.scene.add(runner.mesh);
+    this.runnerBrains.delete(runner.id);
+    if (!runner.isLocal) {
+      const brain = new AIHunter(runner, this.city, settings.difficulty);
+      brain.released = this.hunterReleased;
+      this.hunterBrains.set(runner.id, brain);
+    }
+    const left = this.runners.filter(r => r.state === 'alive' && r.role === 'runner').length;
     if (runner.isLocal) {
-      audio.tagged(); hud.banner('🎯 YOU WERE TAGGED', 3000);
+      audio.tagged(); hud.setRole('hunter');
+      hud.banner('👁 CAUGHT! NOW YOU SEEK', 3000);
       document.getElementById('damage-flash').style.opacity = 1;
       setTimeout(() => document.getElementById('damage-flash').style.opacity = 0, 350);
-      hud.feed('Tagged out! Spectating your team…', 'danger');
+      hud.feed(`You joined the seekers — ${left} hider(s) left. Catch them!`, 'danger');
     } else if (hunter.isLocal) {
-      audio.tag(); hud.banner(`🎯 TAGGED ${runner.name}`, 1800);
+      audio.tag(); hud.banner(`👁 CAUGHT ${runner.name}`, 1800);
       this.ctx.chaseCam.shake = 0.35;
+      hud.feed(`${runner.name} is now a seeker. ${left} hider(s) left.`);
     } else {
       audio.tag();
-      hud.feed(`🎯 ${runner.name} was tagged!`, 'danger');
+      hud.feed(`👁 ${runner.name} was caught and joined the seekers! ${left} left.`, 'danger');
     }
   }
   _escape(runner) {
@@ -380,17 +420,21 @@ export class OfflineGame {
     if (this.over) return;
     this.over = true;
     const p = this.player;
-    const playerWon = (winner === 'hunter') === (p.role === 'hunter');
+    const playerWon = winner === 'hunter'
+      ? p.role === 'hunter'
+      : p.originalRole === 'runner' && p.role === 'runner';
     const results = this.entities.map(e => {
+      const caught = e.originalRole === 'runner' && e.role === 'hunter';
       let xp = XP.play;
-      if (e.role === 'runner') xp += Math.floor(e.survived) * XP.survivePerSecond;
+      if (e.originalRole === 'runner') xp += Math.floor(e.survived) * XP.survivePerSecond;
       if (e.state === 'escaped') xp += XP.escape;
       xp += e.tags * XP.tag;
-      if ((winner === 'hunter') === (e.role === 'hunter')) xp += XP.win;
+      if (winner === 'hunter' && e.originalRole === 'hunter') xp += XP.win;
+      if (winner === 'runners' && e.originalRole === 'runner' && !caught) xp += XP.win;
       return {
-        id: e.id, name: e.name, color: e.color, role: e.role,
-        outcome: e.role === 'hunter' ? (winner === 'hunter' ? 'Won — all tagged' : 'Runners escaped')
-          : e.state === 'escaped' ? 'Escaped' : e.state === 'tagged' ? 'Tagged' : 'Survived',
+        id: e.id, name: e.name, color: e.color, role: e.originalRole,
+        outcome: e.originalRole === 'hunter' ? (winner === 'hunter' ? 'Won — all caught' : 'Hiders escaped')
+          : e.state === 'escaped' ? 'Escaped' : caught ? 'Caught → Seeker' : 'Survived',
         xp, tags: e.tags, escapes: e.state === 'escaped' ? 1 : 0, isLocal: e.isLocal,
       };
     }).sort((a, b) => b.xp - a.xp);
@@ -398,7 +442,7 @@ export class OfflineGame {
     const profileResult = applyRoundToProfile(this.ctx.profile, {
       xpGain: mine.xp, tags: p.tags,
       escaped: p.state === 'escaped',
-      survived: p.role === 'runner' && p.state !== 'tagged',
+      survived: p.originalRole === 'runner' && p.role === 'runner',
     });
     recordLeaderboard(results);
     if (playerWon) this.ctx.audio.win(); else this.ctx.audio.lose();
@@ -407,7 +451,7 @@ export class OfflineGame {
       this.ctx.onGameOver?.({
         winner, playerWon, results, profileResult, mode: this.mode,
         title: p.state === 'escaped' ? 'YOU ESCAPED' : playerWon ? 'VICTORY' : 'DEFEAT',
-        sub: winner === 'hunter' ? 'The Hunter tagged every runner.' : 'The runners beat the Hunter.',
+        sub: winner === 'hunter' ? 'The seekers caught every hider.' : 'The hiders outlasted the seekers.',
       });
     }, 1600);
   }

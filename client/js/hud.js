@@ -32,9 +32,9 @@ export class HUD {
   setRole(role) {
     const hunter = role === 'hunter';
     this.el.role.classList.toggle('hunter', hunter);
-    this.el.roleLabel.textContent = hunter ? 'HUNTER' : 'RUNNER';
-    this.el.roleSub.textContent = hunter ? 'Tag every runner' : 'Stay unseen · reach extraction';
-    this.el.tagLabel.textContent = hunter ? 'TAG' : 'ESCAPE';
+    this.el.roleLabel.textContent = hunter ? 'SEEKER' : 'HIDER';
+    this.el.roleSub.textContent = hunter ? 'Find & catch every hider' : 'Hide · survive · reach extraction';
+    this.el.tagLabel.textContent = hunter ? 'CATCH' : 'ESCAPE';
   }
   feed(message, kind = '') {
     const div = document.createElement('div');
@@ -78,7 +78,7 @@ export class HUD {
     const det = Math.max(0, Math.min(1, s.detection || 0));
     this.el.detectionFill.style.width = `${Math.round(det * 100)}%`;
     this.el.detection.classList.toggle('hot', det > 0.55);
-    this.el.detectionLabel.textContent = det > 0.85 ? 'SPOTTED!' : det > 0.55 ? 'SEEN' : det > 0.2 ? 'SUSPECTED' : det > 0.03 ? 'TRACKED' : 'UNSEEN';
+    this.el.detectionLabel.textContent = det > 0.85 ? 'SPOTTED!' : det > 0.55 ? 'SEEN' : det > 0.2 ? 'SUSPECTED' : det > 0.03 ? 'TRACKED' : 'HIDDEN';
     this.el.camo.classList.toggle('hidden', !s.inCamo);
     this.el.jammed.classList.toggle('hidden', !s.jammed);
     this.el.boost.classList.toggle('hidden', !s.boosted);
@@ -99,7 +99,7 @@ export class HUD {
    */
   drawRadar(opts) {
     const c = this.el.radar, g = this.rctx, W = c.width, cx = W / 2, cy = W / 2, R = W / 2 - 4;
-    const RANGE = 78, scale = R / RANGE, now = performance.now();
+    const RANGE = 95, scale = R / RANGE, now = performance.now();
     g.clearRect(0, 0, W, W);
     g.save();
     g.beginPath(); g.arc(cx, cy, R, 0, 7); g.clip();

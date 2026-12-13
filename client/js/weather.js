@@ -86,7 +86,7 @@ export class WeatherSystem {
     if (this.weather === 'rain') sky.lerp(SKY.rain, 0.55);
     if (this.weather === 'fog') sky.lerp(SKY.fogDay, 0.45 + dayF * 0.3);
     this.scene.background = sky;
-    const fogDensity = this.weather === 'fog' ? 0.028 : this.weather === 'rain' ? 0.011 : 0.0045;
+    const fogDensity = this.weather === 'fog' ? 0.016 : this.weather === 'rain' ? 0.006 : 0.0021; // tuned for 720m world
     if (!this.scene.fog) this.scene.fog = new THREE.FogExp2(sky.getHex(), fogDensity);
     this.scene.fog.color.copy(sky); this.scene.fog.density = fogDensity;
 

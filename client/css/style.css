@@ -258,3 +258,14 @@ body.touch #radar{width:104px;height:104px}
   .brand-mark span{inset:15px}
 }
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Seeker blind overlay (hide phase) */
+#blind-overlay{position:fixed;inset:0;z-index:60;background:rgba(4,10,6,.94);
+  display:flex;align-items:center;justify-content:center;text-align:center}
+#blind-overlay.hidden{display:none}
+.blind-eyes{font-size:64px;line-height:1}
+.blind-title{font-family:"Chakra Petch",sans-serif;font-size:30px;font-weight:700;
+  letter-spacing:.18em;color:var(--lime);margin-top:10px}
+.blind-sub{color:#b9d6c0;margin-top:6px;font-size:15px}
+#blind-count{font-family:"Chakra Petch",sans-serif;font-size:84px;font-weight:700;
+  color:#fff;line-height:1.1}

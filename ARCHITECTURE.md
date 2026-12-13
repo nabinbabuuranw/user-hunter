@@ -6,13 +6,13 @@ user-hunter/
   package.json            type:module; express + socket.io (+client for tests)
   shared/
     constants.js          speeds, detection, XP, items, colours (single source of truth)
-    city.js               seeded procedural city + collide()/LOS/camo — used by BOTH
+    city.js               seeded 720m open world (8 zones, river/bridges) + collide()/LOS/camo/terrain — BOTH
                           client rendering and server collision, so physics always match
   server/
     index.js              Express static (client at /, shared at /shared) + Socket.IO,
                           20Hz authoritative tick, startServer() export for tests
     rooms.js              RoomManager: codes, matchmaking, host migration, reconnect tokens
-    game.js               GameRoom simulation: movement, tag, extraction, items, XP, win rules
+    game.js               GameRoom hide & seek: hide phase, catch=convert to seeker, extraction, XP
     validation.js         name/colour sanitising, input clamping, rate limiter, anti-cheat
     profiles.js           JSON persistence, XP/levels/achievements/leaderboard
   client/
@@ -28,7 +28,8 @@ user-hunter/
     js/network.js         Socket.IO wrapper, 20Hz input, token rejoin
     js/offline.js         full offline game loop mirroring server rules
     manifest.json, sw.js  PWA shell cache (Socket.IO never cached)
-  tests/                  node:test — game, rooms, validation, socket integration (28 tests)
+  tests/                  node:test — game, rooms, validation, hide-seek, socket integration (36 tests)
+  scripts/bot-smoke.mjs   2-bot hide/seek + 10-player cap smoke test
 ```
 
 ## Authority model

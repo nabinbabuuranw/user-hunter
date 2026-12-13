@@ -20,7 +20,7 @@ if (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window) documen
 const $ = id => document.getElementById(id);
 const SETTINGS_KEY = 'uh_settings';
 function loadSettings() {
-  const dflt = { quality: matchMedia('(pointer: coarse)').matches ? 'low' : 'med', difficulty: 'normal', roundSeconds: 300, sensitivity: 1, muted: false, randomWeather: true };
+  const dflt = { quality: matchMedia('(pointer: coarse)').matches ? 'low' : 'med', difficulty: 'normal', roundSeconds: 360, sensitivity: 1, muted: false, randomWeather: true };
   try { return { ...dflt, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return dflt; }
 }
 const settings = loadSettings();
@@ -73,10 +73,10 @@ function startMenuOrbit() {
     menuRaf = requestAnimationFrame(frame);
     const dt = Math.min(0.05, (t - last) / 1000); last = t; menuT += dt;
     const a = menuT * 0.045;
-    cityScene.camera.position.set(Math.sin(a) * 88, 34 + Math.sin(menuT * 0.11) * 7, Math.cos(a) * 88);
+    cityScene.camera.position.set(Math.sin(a) * 150, 52 + Math.sin(menuT * 0.11) * 10, Math.cos(a) * 150);
     cityScene.camera.lookAt(0, 4, 0);
     weather.update(dt * 0.35, { x: 0, z: 0 });
-    cityScene.update(dt);
+    cityScene.update(dt, { x: 0, z: 0 });
     cityScene.render();
   };
   menuRaf = requestAnimationFrame(frame);
@@ -281,7 +281,7 @@ function showGameOver(result) {
   (result.results || []).forEach((r, i) => {
     const tr = document.createElement('tr');
     if (r.isLocal || r.id === net.youId || r.name === profile.name) tr.className = 'me';
-    tr.innerHTML = `<td>${i + 1}</td><td></td><td>${r.role === 'hunter' ? '🎯 Hunter' : '🏃 Runner'}</td><td></td><td>${r.xp ?? 0}</td>`;
+    tr.innerHTML = `<td>${i + 1}</td><td></td><td>${r.role === 'hunter' ? '👁 Seeker' : '🙈 Hider'}</td><td></td><td>${r.xp ?? r.xpGained ?? 0}</td>`;
     tr.children[1].textContent = r.name;
     tr.children[3].textContent = r.outcome || r.state || '';
     body.appendChild(tr);
@@ -304,7 +304,7 @@ const online = {
   extractionZones: cityScene.city.extractionZones, stamina: 1, tagReadyAt: 0,
   cooldowns: { decoy: 0, boost: 0, jammer: 0 }, hunterRevealUntil: 0,
   selectedItem: 'decoy', itemTapAt: -9, raf: null, last: 0, now: 0, detection: 0,
-  roomPlayers: [],
+  roomPlayers: [], hideTimeLeft: 0, hidersLeft: 0, seekers: 1,
 };
 const net = new Network({
   onConnect: () => { $('online-status').textContent = 'Connected to server.'; if (profile.name) net.register(profile); },
@@ -334,11 +334,15 @@ const net = new Network({
   onGameEvent: (d) => handleOnlineEvent(d),
   onGameOver: (d) => {
     const winner = d.winner;
-    const playerWon = (winner === 'hunter') === (online.role === 'hunter');
+    const playerWon = winner === 'hunter'
+      ? online.role === 'hunter'
+      : online.originalRole === 'runner' && online.role === 'runner';
     const results = (d.results || []).map(r => ({
       ...r, isLocal: r.id === net.youId,
-      outcome: r.outcome || (r.role === 'hunter' ? (winner === 'hunter' ? 'Won — all tagged' : 'Runners escaped')
-        : r.state === 'escaped' ? 'Escaped' : r.state === 'tagged' ? 'Tagged' : 'Survived'),
+      outcome: r.outcome === 'win' ? 'Won — all caught'
+        : r.outcome === 'lose' ? 'Hiders escaped'
+        : r.outcome === 'captured' ? 'Caught → Seeker'
+        : r.outcome === 'escaped' ? 'Escaped' : 'Survived',
     })).sort((a, b) => (b.xp || 0) - (a.xp || 0));
     const mine = results.find(r => r.isLocal);
     let profileResult = null;
@@ -356,7 +360,7 @@ const net = new Network({
     showGameOver({
       winner, playerWon, results, profileResult, leaderboard: d.leaderboard,
       title: playerWon ? 'VICTORY' : 'DEFEAT',
-      sub: winner === 'hunter' ? 'The Hunter tagged every runner.' : 'The runners beat the Hunter.',
+      sub: winner === 'hunter' ? 'The seekers caught every hider.' : 'The hiders outlasted the seekers.',
     });
   },
 });
@@ -383,9 +387,9 @@ function renderLobby(state) {
   const allReady = (state.players || []).length >= 2 && (state.players || []).every(p => p.ready);
   $('btn-start-game').disabled = !allReady;
   $('lobby-hint').textContent = (state.players || []).length < 2
-    ? 'Waiting for at least one more operative — share the room code.'
-    : iAmHost ? (allReady ? 'Everyone is ready. Start the hunt!' : 'Waiting for everyone to ready up…')
-      : 'The host starts when everyone is ready. One player is chosen as Hunter.';
+    ? `Hide & seek needs 2–10 players — share the room code (${(state.players || []).length}/10).`
+    : iAmHost ? (allReady ? `Everyone is ready (${state.players.length}/10). Start hide & seek!` : 'Waiting for everyone to ready up…')
+      : 'The host starts when everyone is ready. One player is the seeker, everyone else hides.';
 }
 $('mode-online').onclick = () => {
   audio.resume(); audio.click();
@@ -439,8 +443,10 @@ function onlineEntityFor(s) {
 function startOnline(d) {
   stopOnline();
   online.active = true; online.role = d.youRole || 'runner';
-  online.endsAt = d.endsAt || (Date.now() + 300000);
-  online.extractionOpen = false; online.stamina = 1; online.now = 0;
+  online.originalRole = online.role;
+  online.phase = 'hiding'; online.hideTimeLeft = d.hideSeconds ?? 20;
+  online.endsAt = d.endsAt || (Date.now() + 380000);
+  online.extractionOpen = false; online.stamina = 1; online.now = 0; online._seekAnnounced = false;
   online.cooldowns = { decoy: 0, boost: 0, jammer: 0 };
   online.extractionZones = d.extractionZones?.length ? d.extractionZones : cityScene.city.extractionZones;
   cityScene.setExtractionZones(online.extractionZones);
@@ -452,7 +458,10 @@ function startOnline(d) {
   input.touch = { sprint: false, crouch: false, flashlight: false };
   beginGameUI();
   hud.setRole(online.role); hud.show();
-  hud.banner(online.role === 'hunter' ? '🎯 YOU ARE THE HUNTER' : '🏃 YOU ARE A RUNNER', 2600);
+  hud.banner(online.role === 'hunter' ? '👁 YOU ARE THE SEEKER' : '🙈 YOU ARE A HIDER', 2600);
+  hud.feed(online.role === 'hunter'
+    ? `Blinded for ${online.hideTimeLeft}s while hiders scatter…`
+    : `Hide! You have ${online.hideTimeLeft}s — go anywhere in the open world.`, 'amber');
   online.last = performance.now();
   const frame = (t) => {
     if (!online.active) return;
@@ -460,22 +469,35 @@ function startOnline(d) {
     const dt = Math.min(0.05, (t - online.last) / 1000); online.last = t;
     if (!$('pause-overlay').classList.contains('hidden')) { cityScene.render(); return; }
     updateOnline(dt);
-    cityScene.update(dt);
+    cityScene.update(dt, online.player || { x: 0, z: 0 });
     cityScene.render();
   };
   online.raf = requestAnimationFrame(frame);
 }
 function syncOnlineState(d) {
   if (!online.active) return;
+  const prevRole = online.role;
   online.phase = d.phase || online.phase;
   if (typeof d.timeLeft === 'number') online.timeLeft = d.timeLeft;
+  if (typeof d.hideTimeLeft === 'number') online.hideTimeLeft = d.hideTimeLeft;
+  if (typeof d.hidersLeft === 'number') online.hidersLeft = d.hidersLeft;
+  if (typeof d.seekers === 'number') online.seekers = d.seekers;
+  if (typeof d.extractionOpen === 'boolean' && d.extractionOpen && !online.extractionOpen) {
+    online.extractionOpen = true; cityScene.setExtractionOpen(true);
+  }
+  void prevRole;
   const seen = new Set();
   for (const s of d.players || []) {
     seen.add(s.id);
     const rec = onlineEntityFor(s);
     if (rec.entity.isLocal) {
+      const wasHider = online.role === 'runner';
       Object.assign(rec.entity, { role: s.role, state: s.state, jammed: !!s.jammed });
       online.role = s.role || online.role;
+      if (wasHider && online.role === 'hunter') {
+        hud.setRole('hunter');
+        hud.banner('👁 CAUGHT! NOW YOU SEEK', 3000);
+      }
       // reconcile prediction with authoritative position
       const err = Math.hypot(s.x - rec.entity.x, s.z - rec.entity.z);
       if (err > 3.5) { rec.entity.x = s.x; rec.entity.z = s.z; }
@@ -485,7 +507,8 @@ function syncOnlineState(d) {
   for (const [id, rec] of online.entities) if (!seen.has(id)) {
     cityScene.scene.remove(rec.entity.mesh); online.entities.delete(id);
   }
-  if (!online.extractionOpen && online.timeLeft != null && online.timeLeft <= EXTRACTION.unlockAtSecondsLeft && online.phase !== 'hunter-wait') {
+  if (!online.extractionOpen && online.phase === 'playing' && online.timeLeft != null
+      && online.timeLeft <= EXTRACTION.unlockAtSecondsLeft) {
     online.extractionOpen = true; cityScene.setExtractionOpen(true);
   }
 }
@@ -497,12 +520,12 @@ function handleOnlineEvent(d) {
       audio.tag();
       if (typeof d.x === 'number') hud.ping(d.x, d.z, 'tag');
       const victim = d.targetId || d.victimId || d.playerId;
-      hud.feed(`🎯 ${nameOf(victim)} was tagged!`, 'danger');
+      hud.feed(`👁 ${nameOf(victim)} was caught and joined the seekers! ${d.hidersLeft ?? ''} hider(s) left.`, 'danger');
       if (victim === net.youId) {
-        audio.tagged(); hud.banner('🎯 YOU WERE TAGGED', 3000);
+        audio.tagged(); hud.banner('👁 CAUGHT! NOW YOU SEEK', 3000);
         $('damage-flash').style.opacity = 1;
         setTimeout(() => $('damage-flash').style.opacity = 0, 350);
-      } else if ((d.byId || d.hunterId) === net.youId) { hud.banner('🎯 TAGGED!', 1600); chaseCam.shake = 0.35; }
+      } else if ((d.byId || d.hunterId) === net.youId) { hud.banner('👁 CAUGHT ONE!', 1600); chaseCam.shake = 0.35; }
       break;
     }
     case 'escape': {
@@ -522,8 +545,15 @@ function handleOnlineEvent(d) {
       break;
     }
     case 'item': hud.feed(`${nameOf(d.byId || d.playerId || d.id)} used ${ITEMS[d.item]?.label || 'an item'}`); break;
+    case 'hideStarted':
+      hud.feed(`🙈 Hide phase — ${d.hideSeconds ?? 20}s to scatter!`, 'amber'); break;
+    case 'seekStarted':
     case 'hunterReleased':
-      audio.hunterReleased(); hud.banner('⚠ HUNTER RELEASED', 2200); hud.feed('The Hunter is loose!', 'danger'); break;
+      if (online._seekAnnounced) break;
+      online._seekAnnounced = true;
+      audio.hunterReleased();
+      hud.banner(online.role === 'hunter' ? '👁 SEEK! FIND THE HIDERS' : '⚠ SEEKER IS COMING', 2200);
+      hud.feed('Hide phase over — the seeker is loose!', 'danger'); break;
     case 'extractionOpen':
       online.extractionOpen = true; cityScene.setExtractionOpen(true);
       audio.extractionOpen(); hud.banner('🟢 EXTRACTION OPEN', 2600); break;
@@ -549,7 +579,7 @@ function updateOnline(dt) {
     for (const a of input.drainActions()) {
       if (a === 'pause') openPause();
       else if (a === 'tag') {
-        if (online.role !== 'hunter') hud.feed('Only the Hunter can tag. Reach extraction!', 'amber');
+        if (online.role !== 'hunter') hud.feed('Only seekers can catch. Hide or reach extraction!', 'amber');
         else if (online.now >= online.tagReadyAt) { online.tagReadyAt = online.now + TAG_COOLDOWN_MS / 1000; net.tag(); }
       } else if (a === 'cycle-item') {
         if (online.now - online.itemTapAt < 1.4) { online.itemTapAt = -9; onlineUseItem(online.selectedItem); }
@@ -566,7 +596,8 @@ function updateOnline(dt) {
     p.crouch = inp.crouch; p.flashlight = inp.flashlight; p.yaw = inp.yaw;
     online.stamina = p.sprint ? Math.max(0, online.stamina - dt * 0.22)
       : Math.min(1, online.stamina + dt * (inp.moving ? 0.11 : 0.2));
-    if (p.state === 'alive') pSpeed = moveEntity(p, inp.dx, inp.dz, dt, cityScene.city.buildings);
+    const frozen = online.phase === 'hiding' && p.role === 'hunter';
+    if (p.state === 'alive' && !frozen) pSpeed = moveEntity(p, inp.dx, inp.dz, dt, cityScene.city.buildings);
     net.sendInput({ dx: inp.dx, dz: inp.dz, sprint: p.sprint, crouch: p.crouch, yaw: inp.yaw, flashlight: p.flashlight });
     if (pSpeed > 0.6 && p.role === 'runner') {
       p.printAcc = (p.printAcc || 0) + pSpeed * dt;
@@ -580,16 +611,23 @@ function updateOnline(dt) {
   for (const rec of online.entities.values()) {
     const e = rec.entity;
     if (e.role === 'runner' && e.state === 'alive') alive++;
-    if (e.role === 'hunter') hunter = e;
+    if (e.role === 'hunter' && (!hunter || (p && dist(e, p) < dist(hunter, p)))) hunter = e;
     if (!e.isLocal) {
       rec.remote.update(performance.now(), dt);
       if (rec.remote.speed > 0.8 && e.role === 'runner' && e.state === 'alive') {
         e.printAcc = (e.printAcc || 0) + rec.remote.speed * dt;
         if (e.printAcc > 1.35) { e.printAcc = 0; footprints.add(e.x, e.z, e.yaw, online.now, { crouch: e.crouch, owner: e.id }); }
       }
-      if (e.sprint && p && dist(e, p) < 40 && !e.jammed) hud.ping(e.x, e.z, 'sound');
-      if (e.role === 'hunter') { if (online.now < online.hunterRevealUntil && !p?.jammed) radarEntities.push(e); }
-      else radarEntities.push(e);
+      if (online.phase === 'playing' && e.sprint && p && dist(e, p) < 44 && !e.jammed) hud.ping(e.x, e.z, 'sound');
+      if (e.state !== 'escaped') {
+        if (e.role === 'hunter') {
+          // fellow seekers always; enemy seeker only when revealed by noise
+          if (p?.role === 'hunter' || (online.now < online.hunterRevealUntil && !p?.jammed)) radarEntities.push(e);
+        } else if (p?.role === 'hunter') {
+          // seekers do NOT get free hider radar: sprint noise within range only
+          if (e.sprint && p && dist(e, p) < 44 && !e.jammed) radarEntities.push(e);
+        } else radarEntities.push(e); // hiders see teammates
+      }
     }
     animateAvatar(e, dt, e.isLocal ? pSpeed : rec.remote.speed);
   }
@@ -599,11 +637,21 @@ function updateOnline(dt) {
     audio.heartbeat(dt, Math.max(0, 1 - dH / 26));
     online.detection = Math.max(0, Math.min(1, 1 - dH / 34));
   } else online.detection = Math.max(0, online.detection - dt);
-  const phaseText = online.phase === 'hunter-wait' || online.phase === 'release'
-    ? 'HUNTER RELEASE INCOMING'
-    : online.extractionOpen ? 'EXTRACTION OPEN' : 'STAY UNSEEN';
+  // seeker blind overlay during hide phase
+  const blind = $('blind-overlay');
+  if (blind) {
+    const showBlind = online.phase === 'hiding' && online.role === 'hunter';
+    blind.classList.toggle('hidden', !showBlind);
+    if (showBlind) $('blind-count').textContent = String(Math.max(0, Math.ceil(online.hideTimeLeft)));
+  }
+  const phaseText = online.phase === 'hiding'
+    ? (online.role === 'hunter'
+        ? `🙈 BLINDED — SEEK IN ${Math.ceil(online.hideTimeLeft)}s`
+        : `🙈 HIDE! SEEKER IN ${Math.ceil(online.hideTimeLeft)}s`)
+    : online.extractionOpen ? 'EXTRACTION OPEN'
+    : online.role === 'hunter' ? `FIND ${alive} HIDER(S)` : 'STAY HIDDEN';
   hud.update({
-    timeLeft, phaseText: online.role === 'hunter' && !online.extractionOpen ? 'TAG EVERY RUNNER' : phaseText,
+    timeLeft: online.phase === 'hiding' ? online.hideTimeLeft : timeLeft, phaseText,
     aliveCount: alive, stamina: online.stamina,
     tagReady: 1 - Math.max(0, online.tagReadyAt - online.now) / (TAG_COOLDOWN_MS / 1000),
     detection: online.detection,
@@ -618,6 +666,7 @@ function updateOnline(dt) {
 }
 function stopOnline(keepEntities = false) {
   online.active = false;
+  $('blind-overlay')?.classList.add('hidden');
   if (online.raf) cancelAnimationFrame(online.raf);
   online.raf = null;
   if (!keepEntities) {

@@ -21,8 +21,8 @@ function makeGame(playerCount = 3, options = {}) {
 function startPlaying(game, now = 1_000_000) {
   const started = game.start(now);
   assert.equal(started.ok, true);
-  game.tick(0.05, now); // countdown(0) -> playing
-  assert.equal(game.phase, 'playing');
+  game.tick(0.05, now); // countdown(0) -> hiding (or playing when hideSeconds=0)
+  assert.ok(['hiding', 'playing'].includes(game.phase));
   game.drainEvents();
   return now;
 }
@@ -76,20 +76,28 @@ test('collision stops the player at a building wall', () => {
   assert.ok(hunter.x > wallX - 0.5, 'player reached the wall');
 });
 
-test('hunter is held during release delay, then released with event', () => {
+test('seeker is frozen during hide phase, then seek starts with event', () => {
   const game = makeGame(2, { hunterReleaseDelayS: 8 });
   const now = startPlaying(game);
   const hunter = game.players.get('p1');
   hunter.x = 0; hunter.z = 0;
   game.applyInput('p1', { dx: 1, dz: 0, sprint: true });
   game.tick(0.05, now + 1000);
-  assert.equal(hunter.x, 0, 'hunter cannot move before release');
+  assert.equal(game.phase, 'hiding');
+  assert.equal(hunter.x, 0, 'seeker cannot move during hide phase');
+  // hiders CAN move while hiding
+  const hider = game.players.get('p2'); const hx = hider.x;
+  game.applyInput('p2', { dx: 1, dz: 0, sprint: true });
+  game.tick(0.05, now + 2000);
+  assert.notEqual(hider.x, hx, 'hider moves during hide phase');
   game.tick(0.05, now + 8000);
-  assert.ok(hunter.x > 0, 'hunter moves after release');
-  assert.ok(game.drainEvents().some((e) => e.type === 'hunterReleased'));
+  assert.equal(game.phase, 'playing');
+  assert.ok(hunter.x > 0, 'seeker moves after hide phase');
+  const events = game.drainEvents();
+  assert.ok(events.some((e) => e.type === 'seekStarted'));
 });
 
-test('tag: range enforced, captures runner, cooldown enforced', () => {
+test('tag: range enforced, caught hider becomes seeker, cooldown enforced', () => {
   const game = makeGame(3);
   const now = startPlaying(game);
   const hunter = game.players.get('p1');
@@ -104,12 +112,19 @@ test('tag: range enforced, captures runner, cooldown enforced', () => {
   const hit = game.tryTag('p1', now + TAG_COOLDOWN_MS + 1);
   assert.equal(hit.ok, true);
   assert.equal(hit.targetId, 'p2');
-  assert.equal(runner.state, 'captured');
+  assert.equal(runner.state, 'alive', 'caught hider stays in the game');
+  assert.equal(runner.role, 'hunter', 'caught hider joins the seekers');
+  assert.equal(runner.originalRole, 'runner');
   assert.equal(hunter.tags, 1);
   assert.ok(game.drainEvents().some((e) => e.type === 'tag' && e.targetId === 'p2'));
-  // Runner cannot tag.
+  // Remaining hider cannot tag.
   runner2.x = 0.5; runner2.z = 0;
   assert.equal(game.tryTag('p3', now + TAG_COOLDOWN_MS * 3).ok, false);
+  // Converted seeker CAN tag after the grace cooldown.
+  runner.x = 0.5; runner.z = 0;
+  const converted = game.tryTag('p2', now + TAG_COOLDOWN_MS * 3);
+  assert.equal(converted.ok, true, 'converted seeker catches the last hider');
+  assert.equal(game.winner, 'hunter');
 });
 
 test('extraction locked before unlock time, escapes after', () => {

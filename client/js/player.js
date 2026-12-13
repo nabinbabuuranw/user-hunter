@@ -1,6 +1,6 @@
 // USER HUNTER — EXTREME · avatars, input, local controller, remote interpolation
 import * as THREE from 'three';
-import { collide } from '/shared/city.js';
+import { collide, terrainFactor } from '/shared/city.js';
 import { SPEEDS, PLAYER_RADIUS } from '/shared/constants.js';
 
 function nameSprite(name, color, role) {
@@ -9,7 +9,7 @@ function nameSprite(name, color, role) {
   g.font = '700 30px "Chakra Petch", sans-serif'; g.textAlign = 'center';
   g.shadowColor = 'rgba(0,0,0,0.9)'; g.shadowBlur = 8;
   g.fillStyle = role === 'hunter' ? '#ff8a8a' : color;
-  g.fillText((role === 'hunter' ? '🎯 ' : '') + name, 128, 40);
+  g.fillText((role === 'hunter' ? '👁 ' : '') + name, 128, 40);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
   spr.scale.set(3.4, 0.85, 1); spr.position.y = 2.55;
@@ -99,7 +99,7 @@ export function animateAvatar(entity, dt, speed) {
   m.rotation.x = entity.crouch ? 0.34 : (entity.sprint && moving ? 0.14 : 0);
   u.cone.visible = !!entity.flashlight;
   if (u.light) u.light.intensity = entity.flashlight ? 260 : 0;
-  const out = entity.state === 'tagged' || entity.state === 'escaped';
+  const out = entity.state === 'captured' || entity.state === 'tagged' || entity.state === 'escaped';
   m.visible = entity.state !== 'escaped';
   u.bodyMat.transparent = out; u.bodyMat.opacity = out ? 0.35 : 1;
   u.label.visible = !out && u.label.visible !== false ? u.label.visible : false;
@@ -118,7 +118,7 @@ export function moveEntity(e, dx, dz, dt, buildings, boostFactor = 1) {
   const len = Math.hypot(dx, dz);
   if (len < 0.001 || dt <= 0) return 0;
   const mag = Math.min(1, len);
-  const sp = entitySpeed(e, boostFactor) * mag;
+  const sp = entitySpeed(e, boostFactor) * mag * terrainFactor(e); // river wading is slow
   const nx = e.x + (dx / len) * sp * dt;
   const nz = e.z + (dz / len) * sp * dt;
   const fixed = collide({ x: nx, z: nz }, PLAYER_RADIUS, buildings);

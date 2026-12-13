@@ -13,7 +13,7 @@ export const DIFFICULTY = {
 };
 
 /* ---------------- A* on a 4m grid (blocked = inside a building) ---------------- */
-const CELL = 4, GRID = Math.ceil(WORLD.size / CELL);
+const CELL = 6, GRID = Math.ceil(WORLD.size / CELL); // 6m cells keep A* fast on the 720m world
 let _blocked = null, _blockedFor = null;
 function blockedGrid(buildings) {
   if (_blockedFor === buildings) return _blocked;
@@ -48,7 +48,7 @@ export function findPath(from, to, buildings) {
   const seen = new Map([[sz * GRID + sx, open[0]]]);
   const h = (x, z) => Math.abs(x - tx) + Math.abs(z - tz);
   let guard = 0, goal = null;
-  while (open.length && guard++ < 7000) {
+  while (open.length && guard++ < 12000) {
     let bi = 0;
     for (let i = 1; i < open.length; i++) if (open[i].f < open[bi].f) bi = i;
     const cur = open.splice(bi, 1)[0];
@@ -309,7 +309,10 @@ export class AIRunner extends Brain {
   update(dt, ctx) {
     const e = this.e, now = ctx.now;
     if (e.state !== 'alive') { this.stop(); return; }
-    const hunter = ctx.hunter;
+    // flee the NEAREST seeker (caught hiders join the seekers)
+    const seekers = ctx.seekers?.length ? ctx.seekers : (ctx.hunter ? [ctx.hunter] : []);
+    const hunter = seekers.length
+      ? seekers.reduce((a, b) => (dist(e, a) < dist(e, b) ? a : b)) : null;
     const dH = hunter ? dist(e, hunter) : 999;
     const seesHunter = hunter && ctx.hunterReleased &&
       dH < 38 && hasLineOfSight(e, hunter, ctx.city.buildings);

@@ -30,7 +30,7 @@ test('integration: create/join/ready/start/move/rejoin over Socket.IO', async ()
   const app = startServer(0, {
     profileFile: path.join(dir, 'profiles.json'),
     countdownSeconds: 0.1,
-    hunterReleaseDelayS: 0,
+    hideSeconds: 0,
     roundSeconds: 120,
     graceMs: 10_000,
   });
@@ -102,7 +102,7 @@ test('integration: create/join/ready/start/move/rejoin over Socket.IO', async ()
     for (const s of started) {
       assert.ok(s.endsAt > Date.now());
       assert.ok(['clear', 'rain', 'fog'].includes(s.weather));
-      assert.equal(s.extractionZones.length, 2);
+      assert.equal(s.extractionZones.length, 4);
     }
 
     // Collect authoritative states while everyone sprints east with an

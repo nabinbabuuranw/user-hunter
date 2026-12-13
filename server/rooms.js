@@ -112,7 +112,7 @@ export class RoomManager {
     const room = this.getRoom(code);
     if (!room) return { ok: false, error: 'Room not found. Check the code and try again.' };
     if (room.isFull) return { ok: false, error: 'Room is full' };
-    if (room.game.phase === 'playing' || room.game.phase === 'countdown') {
+    if (['countdown', 'hiding', 'playing'].includes(room.game.phase)) {
       return { ok: false, error: 'That round has already started' };
     }
     return this._addMember(room, { name, color, socketId });

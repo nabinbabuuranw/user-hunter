@@ -3,9 +3,9 @@
 // at TICK_HZ and drains `events` to broadcast. Time is injectable for tests.
 import {
   SPEEDS, PLAYER_RADIUS, TAG_RANGE, TAG_COOLDOWN_MS, ROUND_SECONDS,
-  HUNTER_RELEASE_DELAY_S, EXTRACTION, DETECTION, ITEMS, XP, MAX_PLAYERS,
+  HIDE_SECONDS, EXTRACTION, DETECTION, ITEMS, XP, MIN_PLAYERS, MAX_PLAYERS,
 } from '../shared/constants.js';
-import { generateCity, collide, dist } from '../shared/city.js';
+import { generateCity, collide, dist, terrainFactor } from '../shared/city.js';
 import { clampInput, sanitizeName, sanitizeColor } from './validation.js';
 
 export const WEATHERS = ['clear', 'rain', 'fog'];
@@ -34,6 +34,8 @@ export function computeXp({ role, outcome, survivedSeconds = 0, tags = 0, winner
   if (role === 'runner') xp += Math.floor(Math.max(0, survivedSeconds)) * XP.survivePerSecond;
   if (outcome === 'escaped') xp += XP.escape;
   xp += Math.max(0, tags) * XP.tag;
+  // Original seeker wins with the seekers; a caught hider (now a seeker)
+  // does not get the win bonus, but keeps survive + tag XP.
   const onWinningSide =
     (winner === 'hunter' && role === 'hunter') ||
     (winner === 'runners' && role === 'runner' && outcome !== 'captured');
@@ -55,9 +57,9 @@ export class GameRoom {
     this.city = options.city ?? generateCity();
     this.roundSeconds = options.roundSeconds ?? ROUND_SECONDS;
     this.countdownSeconds = options.countdownSeconds ?? 3;
-    this.hunterReleaseDelayS = options.hunterReleaseDelayS ?? HUNTER_RELEASE_DELAY_S;
+    this.hideSeconds = options.hideSeconds ?? options.hunterReleaseDelayS ?? HIDE_SECONDS;
 
-    this.phase = 'lobby'; // lobby | countdown | playing | over
+    this.phase = 'lobby'; // lobby | countdown | hiding | playing (seek) | over
     this.players = new Map(); // id -> player
     this.events = []; // drained by the server after each action/tick
     this.weather = 'clear';
@@ -66,8 +68,9 @@ export class GameRoom {
     this.endReason = null;
     this.results = null;
     this.startedAt = null;      // when countdown began (ms)
-    this.playingAt = null;      // when playing begins (ms)
-    this.hunterReleaseAt = null;
+    this.hidingAt = null;       // when hide phase begins (ms)
+    this.playingAt = null;      // when seek phase begins (ms)
+    this.hunterReleaseAt = null; // == playingAt (legacy name)
     this.endsAt = null;
     this.hunterReleased = false;
     this.extractionAnnounced = false;
@@ -86,7 +89,8 @@ export class GameRoom {
       name: sanitizeName(name),
       color: sanitizeColor(color),
       ready: false,
-      role: null, // 'hunter' | 'runner' once started
+      role: null, // current role: 'hunter' (seeker) | 'runner' (hider)
+      originalRole: null, // role at round start; caught hiders become seekers
       connected: true,
       x: 0, z: 0, yaw: 0,
       state: 'alive', // alive | captured | escaped
@@ -109,8 +113,9 @@ export class GameRoom {
     const player = this.players.get(id);
     if (!player) return false;
     this.players.delete(id);
-    if (this.phase === 'playing' || this.phase === 'countdown') {
-      if (player.role === 'hunter') this.finish('runners', 'hunter_left');
+    if (['countdown', 'hiding', 'playing'].includes(this.phase)) {
+      const seekersLeft = [...this.players.values()].some((p) => p.role === 'hunter');
+      if (!seekersLeft) this.finish('runners', 'hunter_left');
       else this.checkWinConditions();
     }
     return true;
@@ -137,8 +142,11 @@ export class GameRoom {
     if (this.phase === 'countdown' || this.phase === 'playing') {
       return { ok: false, error: 'Round already in progress' };
     }
-    if (this.connectedCount < 2) {
-      return { ok: false, error: 'Need at least 2 players to start' };
+    if (this.connectedCount < MIN_PLAYERS) {
+      return { ok: false, error: `Need at least ${MIN_PLAYERS} players to start (1 seeker + 1 hider)` };
+    }
+    if (this.connectedCount > MAX_PLAYERS) {
+      return { ok: false, error: `Room is capped at ${MAX_PLAYERS} players` };
     }
     return { ok: true };
   }
@@ -155,6 +163,7 @@ export class GameRoom {
     let runnerIndex = 0;
     for (const p of players) {
       p.role = p.id === hunter.id ? 'hunter' : 'runner';
+      p.originalRole = p.role;
       p.state = 'alive';
       p.tags = 0;
       p.survivedSeconds = 0;
@@ -186,8 +195,9 @@ export class GameRoom {
     this._timeCycleAcc = 0;
     this._weatherCycleAcc = 0;
     this.startedAt = now;
-    this.playingAt = now + this.countdownSeconds * 1000;
-    this.hunterReleaseAt = this.playingAt + this.hunterReleaseDelayS * 1000;
+    this.hidingAt = now + this.countdownSeconds * 1000;
+    this.playingAt = this.hidingAt + this.hideSeconds * 1000;
+    this.hunterReleaseAt = this.playingAt;
     this.endsAt = this.playingAt + this.roundSeconds * 1000;
     this.phase = 'countdown';
     return { ok: true, hunterId: hunter.id };
@@ -201,6 +211,7 @@ export class GameRoom {
     for (const p of this.players.values()) {
       p.ready = false;
       p.role = null;
+      p.originalRole = null;
       p.state = 'alive';
       p.input = clampInput(null);
     }
@@ -237,8 +248,8 @@ export class GameRoom {
     const hunter = this.players.get(hunterId);
     if (!hunter) return { ok: false, error: 'Unknown player' };
     if (this.phase !== 'playing') return { ok: false, error: 'Round is not in play' };
-    if (hunter.role !== 'hunter') return { ok: false, error: 'Only the hunter can tag' };
-    if (!this.isHunterReleased(now)) return { ok: false, error: 'Hunter not released yet' };
+    if (hunter.role !== 'hunter') return { ok: false, error: 'Only a seeker can tag' };
+    if (!this.isHunterReleased(now)) return { ok: false, error: 'Seeker is still blinded (hide phase)' };
     if (now - hunter.lastTagAt < TAG_COOLDOWN_MS) return { ok: false, error: 'Tag on cooldown' };
 
     let nearest = null;
@@ -255,10 +266,18 @@ export class GameRoom {
     hunter.lastTagAt = now;
     if (!nearest) return { ok: false, error: 'No runner in range' };
 
-    nearest.state = 'captured';
-    nearest.input = clampInput(null);
+    // Caught hiders JOIN the seekers (classic hide & seek infection):
+    // nobody spectates, the hunt gets harder as hiders fall.
+    nearest.state = 'alive';
+    nearest.role = 'hunter';
+    nearest.caughtAt = now;
+    nearest.lastTagAt = now; // brief grace so they cannot insta-tag a teammate
     hunter.tags += 1;
-    this.events.push({ type: 'tag', byId: hunter.id, targetId: nearest.id, x: nearest.x, z: nearest.z });
+    this.events.push({
+      type: 'tag', byId: hunter.id, targetId: nearest.id,
+      x: nearest.x, z: nearest.z, converted: true,
+      hidersLeft: this.hidersAlive().length,
+    });
     this.checkWinConditions();
     return { ok: true, targetId: nearest.id };
   }
@@ -270,8 +289,13 @@ export class GameRoom {
     if (!Object.prototype.hasOwnProperty.call(ITEMS, item)) {
       return { ok: false, error: 'Unknown item' };
     }
-    if (this.phase !== 'playing') return { ok: false, error: 'Round is not in play' };
+    if (this.phase !== 'playing' && this.phase !== 'hiding') {
+      return { ok: false, error: 'Round is not in play' };
+    }
     if (player.state !== 'alive') return { ok: false, error: 'You are out of the round' };
+    if (this.phase === 'hiding' && player.role === 'hunter') {
+      return { ok: false, error: 'Seeker is blinded during the hide phase' };
+    }
     if (now < (player.itemReadyAt[item] ?? 0)) return { ok: false, error: 'Item on cooldown' };
 
     player.itemReadyAt[item] = now + ITEMS[item].cooldownMs;
@@ -285,9 +309,11 @@ export class GameRoom {
       this.events.push({
         type: 'decoy', byId: player.id, x: safe.x, z: safe.z, radius: DETECTION.soundSprint,
       });
-      this.events.push({
-        type: 'sound', byId: player.id, x: safe.x, z: safe.z, radius: DETECTION.soundSprint, decoy: true,
-      });
+      if (this.phase === 'playing') {
+        this.events.push({
+          type: 'sound', byId: player.id, x: safe.x, z: safe.z, radius: DETECTION.soundSprint, decoy: true,
+        });
+      }
     }
     this.events.push({ type: 'item', byId: player.id, item });
     return { ok: true, item };
@@ -299,17 +325,22 @@ export class GameRoom {
     const dt = Math.max(0, Math.min(0.25, Number(dtSeconds) || 0));
 
     if (this.phase === 'countdown') {
-      if (now >= this.playingAt) this.phase = 'playing';
-      else return;
+      if (now >= this.hidingAt) {
+        this.phase = this.hideSeconds > 0 ? 'hiding' : 'playing';
+        this.events.push({ type: 'hideStarted', hideSeconds: this.hideSeconds });
+      } else return;
     }
-    if (this.phase !== 'playing') return;
-
-    this.elapsedPlayingS += dt;
+    if (this.phase === 'hiding' && now >= this.playingAt) {
+      this.phase = 'playing';
+    }
+    if (this.phase !== 'playing' && this.phase !== 'hiding') return;
 
     if (!this.hunterReleased && now >= this.hunterReleaseAt) {
       this.hunterReleased = true;
-      this.events.push({ type: 'hunterReleased' });
+      this.events.push({ type: 'seekStarted' });
+      this.events.push({ type: 'hunterReleased' }); // legacy alias
     }
+    if (this.phase === 'playing') this.elapsedPlayingS += dt;
     if (!this.extractionAnnounced && isExtractionOpen(this.timeLeftSeconds(now))) {
       this.extractionAnnounced = true;
       this.events.push({ type: 'extractionOpen', zones: this.city.extractionZones });
@@ -332,7 +363,8 @@ export class GameRoom {
       if (p.state !== 'alive' || !p.connected) continue;
       if (p.role === 'runner') p.survivedSeconds += dt;
 
-      const held = p.role === 'hunter' && !this.isHunterReleased(now);
+      // Seeker is frozen + blinded during the hide phase.
+      const held = this.phase === 'hiding' && p.role === 'hunter';
       const { dx, dz } = p.input;
       if (held || (dx === 0 && dz === 0)) continue;
 
@@ -340,7 +372,7 @@ export class GameRoom {
         sprint: p.input.sprint,
         crouch: p.input.crouch,
         boosted: now < p.boostUntil,
-      });
+      }) * terrainFactor(p);
       const next = collide(
         { x: p.x + dx * speed * dt, z: p.z + dz * speed * dt },
         PLAYER_RADIUS,
@@ -349,8 +381,9 @@ export class GameRoom {
       p.x = next.x;
       p.z = next.z;
 
-      // Sprinting is loud: throttled sound ping for the hunter's radar.
-      if (p.input.sprint && now - p.lastSoundAt >= SOUND_THROTTLE_MS) {
+      // Sprinting is loud: throttled sound ping for the seekers' radar.
+      // (No pings during the hide phase — the seeker must not learn positions.)
+      if (this.phase === 'playing' && p.input.sprint && now - p.lastSoundAt >= SOUND_THROTTLE_MS) {
         p.lastSoundAt = now;
         this.events.push({
           type: 'sound', byId: p.id, x: p.x, z: p.z, radius: DETECTION.soundSprint,
@@ -374,26 +407,36 @@ export class GameRoom {
     }
 
     if (this.checkWinConditions()) return;
-    if (now >= this.endsAt) this.finish('runners', 'time_out');
+    if (this.phase === 'playing' && now >= this.endsAt) this.finish('runners', 'time_out');
   }
 
   /**
    * Hunter wins by capturing every runner; runners win once none are left
    * alive and at least one escaped. Returns true if the round ended.
    */
+  /** Hiders still hiding (not caught, not escaped). */
+  hidersAlive() {
+    return [...this.players.values()].filter(
+      (p) => p.originalRole === 'runner' && p.role === 'runner' && p.state === 'alive',
+    );
+  }
+
+  seekers() {
+    return [...this.players.values()].filter((p) => p.role === 'hunter');
+  }
+
   checkWinConditions() {
-    if (this.phase !== 'playing' && this.phase !== 'countdown') return false;
-    const runners = [...this.players.values()].filter((p) => p.role === 'runner');
-    if (runners.length === 0) return false;
-    if (runners.every((p) => p.state === 'captured')) {
-      this.finish('hunter', 'all_captured');
-      return true;
-    }
-    if (runners.every((p) => p.state !== 'alive') && runners.some((p) => p.state === 'escaped')) {
+    if (!['countdown', 'hiding', 'playing'].includes(this.phase)) return false;
+    const hiders = [...this.players.values()].filter((p) => p.originalRole === 'runner');
+    if (hiders.length === 0) return false;
+    if (this.hidersAlive().length > 0) return false;
+    // No hiders left hiding: seekers win unless someone escaped.
+    if (hiders.some((p) => p.state === 'escaped')) {
       this.finish('runners', 'all_escaped');
-      return true;
+    } else {
+      this.finish('hunter', 'all_captured');
     }
-    return false;
+    return true;
   }
 
   finish(winner, reason = null) {
@@ -402,21 +445,26 @@ export class GameRoom {
     this.winner = winner;
     this.endReason = reason;
     this.results = [...this.players.values()].map((p) => {
-      const outcome = p.role === 'hunter'
+      const caught = p.originalRole === 'runner' && p.role === 'hunter';
+      const outcome = p.originalRole === 'hunter'
         ? (winner === 'hunter' ? 'win' : 'lose')
         : p.state === 'escaped' ? 'escaped'
-        : p.state === 'captured' ? 'captured'
+        : caught ? 'captured'
         : 'survived';
+      const xpGained = computeXp({
+        role: p.originalRole, outcome,
+        survivedSeconds: p.survivedSeconds, tags: p.tags, winner,
+      });
       return {
         id: p.id,
         name: p.name,
-        role: p.role,
+        role: p.originalRole,
+        finalRole: p.role,
         outcome,
         tags: p.tags,
         survivedSeconds: Math.floor(p.survivedSeconds),
-        xpGained: computeXp({
-          role: p.role, outcome, survivedSeconds: p.survivedSeconds, tags: p.tags, winner,
-        }),
+        xpGained,
+        xp: xpGained,
       };
     });
     return this.results;
@@ -435,6 +483,8 @@ export class GameRoom {
       code: this.code,
       hostId,
       phase: this.phase,
+      minPlayers: MIN_PLAYERS,
+      maxPlayers: MAX_PLAYERS,
       players: [...this.players.values()].map((p) => ({
         id: p.id,
         name: p.name,
@@ -446,10 +496,18 @@ export class GameRoom {
     };
   }
 
+  hideTimeLeftSeconds(now = Date.now()) {
+    if (this.playingAt === null) return this.hideSeconds;
+    return Math.max(0, (this.playingAt - now) / 1000);
+  }
+
   stateSnapshot(now = Date.now()) {
     return {
       t: now,
       timeLeft: Math.round(this.timeLeftSeconds(now) * 10) / 10,
+      hideTimeLeft: Math.round(this.hideTimeLeftSeconds(now) * 10) / 10,
+      hidersLeft: this.hidersAlive().length,
+      seekers: this.seekers().length,
       phase: this.phase,
       weather: this.weather,
       timeOfDay: this.timeOfDay,
@@ -461,6 +519,7 @@ export class GameRoom {
         z: Math.round(p.z * 100) / 100,
         yaw: p.yaw,
         role: p.role,
+        originalRole: p.originalRole,
         state: p.state,
         crouch: p.crouch,
         sprint: p.sprint,

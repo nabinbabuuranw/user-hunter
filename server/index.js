@@ -35,7 +35,7 @@ export function startServer(port = 3000, options = {}) {
     graceMs: options.graceMs,
     gameOptions: {
       countdownSeconds: options.countdownSeconds,
-      hunterReleaseDelayS: options.hunterReleaseDelayS,
+      hideSeconds: options.hideSeconds ?? options.hunterReleaseDelayS,
       roundSeconds: options.roundSeconds,
     },
   });
@@ -64,8 +64,8 @@ export function startServer(port = 3000, options = {}) {
     io.to(room.code).emit('game:over', {
       winner: room.game.winner,
       reason: room.game.endReason,
-      results: results.map(({ id, name, role, outcome, xpGained }) => ({
-        id, name, role, outcome, xpGained,
+      results: results.map(({ id, name, role, finalRole, outcome, xpGained, tags }) => ({
+        id, name, role, finalRole, outcome, xpGained, xp: xpGained, tags,
       })),
       leaderboard: profiles.leaderboard(10),
     });
@@ -78,6 +78,10 @@ export function startServer(port = 3000, options = {}) {
       const player = room.game.players.get(member.id);
       io.to(member.socketId).emit('game:started', {
         youRole: player?.role ?? null,
+        mode: 'hide-and-seek',
+        hideSeconds: room.game.hideSeconds,
+        hidingAt: room.game.hidingAt,
+        seekAt: room.game.playingAt,
         endsAt: room.game.endsAt,
         weather: room.game.weather,
         timeOfDay: room.game.timeOfDay,
@@ -116,7 +120,7 @@ export function startServer(port = 3000, options = {}) {
     const profile = profiles.getOrCreate(player.name, player.color);
     socket.emit('profile:data', { profile });
     broadcastRoomState(room);
-    if (room.game.phase === 'playing' || room.game.phase === 'countdown') {
+    if (['countdown', 'hiding', 'playing'].includes(room.game.phase)) {
       sendGameStarted(room);
       socket.emit('game:state', room.game.stateSnapshot());
     }
@@ -241,7 +245,7 @@ export function startServer(port = 3000, options = {}) {
     const now = Date.now();
     for (const room of rooms.rooms.values()) {
       const { phase } = room.game;
-      if (phase !== 'countdown' && phase !== 'playing') continue;
+      if (!['countdown', 'hiding', 'playing'].includes(phase)) continue;
       room.game.tick(1 / TICK_HZ, now);
       broadcastEvents(room);
       io.to(room.code).emit('game:state', room.game.stateSnapshot(now));

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0a1710">
-<meta name="description" content="USER HUNTER — EXTREME. A tactical stealth-hunting game: hide, track, tag, escape.">
+<meta name="description" content="USER HUNTER — EXTREME. Open-world hide & seek for 2–10 players: hide anywhere, seek, catch, escape.">
 <title>USER HUNTER — EXTREME</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a1710'/%3E%3Ccircle cx='32' cy='32' r='17' fill='none' stroke='%23b6f09c' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%23b6f09c'/%3E%3Cpath d='M32 4v14M32 46v14M4 32h14M46 32h14' stroke='%23b6f09c' stroke-width='4'/%3E%3C/svg%3E">
@@ -21,17 +21,25 @@
 <div id="game-container" aria-label="Game viewport"></div>
 <div id="vignette"></div>
 <div id="damage-flash"></div>
+<div id="blind-overlay" class="hidden" aria-live="polite">
+  <div class="blind-inner">
+    <div class="blind-eyes">🙈</div>
+    <div class="blind-title">HIDE PHASE</div>
+    <div class="blind-sub">You are the seeker. Eyes closed while hiders scatter…</div>
+    <div id="blind-count">20</div>
+  </div>
+</div>
 
 <!-- ============ HUD ============ -->
 <div id="hud" class="hidden">
   <div id="hud-top">
-    <div id="hud-role" class="hud-chip"><span id="hud-role-label">RUNNER</span><span id="hud-role-sub">Stay unseen</span></div>
+    <div id="hud-role" class="hud-chip"><span id="hud-role-label">HIDER</span><span id="hud-role-sub">Stay hidden</span></div>
     <div id="hud-timer-wrap">
       <div id="hud-timer">5:00</div>
-      <div id="hud-phase">HUNTER RELEASED IN 8</div>
+      <div id="hud-phase">HIDE PHASE</div>
     </div>
     <div id="hud-right-top">
-      <div class="hud-chip" id="hud-alive"><span class="chip-num" id="hud-alive-num">0</span><span>RUNNERS<br>ACTIVE</span></div>
+      <div class="hud-chip" id="hud-alive"><span class="chip-num" id="hud-alive-num">0</span><span>HIDERS<br>LEFT</span></div>
       <button id="btn-pause" class="icon-btn" aria-label="Pause / menu">II</button>
       <button id="btn-mute-hud" class="icon-btn" aria-label="Toggle sound">♪</button>
     </div>
@@ -68,7 +76,7 @@
   <div id="mobile-controls">
     <div id="joystick"><div id="joystick-knob"></div></div>
     <div id="mobile-buttons">
-      <button class="m-btn big" id="m-tag">TAG</button>
+      <button class="m-btn big" id="m-tag">CATCH</button>
       <button class="m-btn" id="m-item">ITEM</button>
       <button class="m-btn toggle" id="m-sprint">SPRINT</button>
       <button class="m-btn toggle" id="m-crouch">CROUCH</button>
@@ -114,20 +122,20 @@
     <div class="mode-grid">
       <button class="mode-card" id="mode-offline-runner">
         <span class="mode-tag">OFFLINE</span>
-        <span class="mode-title">RUNNER</span>
-        <span class="mode-desc">You + AI teammates vs. the AI Hunter. Hide in camo, break line of sight, reach extraction.</span>
+        <span class="mode-title">HIDER</span>
+        <span class="mode-desc">Open-world hide &amp; seek vs the AI seeker. 20s to hide anywhere — city, forest, market, river. Caught? You become a seeker!</span>
         <span class="mode-cta">DEPLOY →</span>
       </button>
       <button class="mode-card hunter" id="mode-offline-hunter">
         <span class="mode-tag danger">OFFLINE</span>
-        <span class="mode-title">HUNTER</span>
-        <span class="mode-desc">Track AI runners by sound, footprints and radar pings. Tag every one before extraction opens.</span>
+        <span class="mode-title">SEEKER</span>
+        <span class="mode-desc">Blinded for 20s while AI hiders scatter across the 720m open world. Then hunt by sound, footprints and sight.</span>
         <span class="mode-cta">HUNT →</span>
       </button>
       <button class="mode-card online" id="mode-online">
-        <span class="mode-tag">ONLINE · UP TO 10</span>
-        <span class="mode-title">MULTIPLAYER</span>
-        <span class="mode-desc">Quick match or a private room with a code. One hunter, everyone else runs.</span>
+        <span class="mode-tag">ONLINE · 2–10 PLAYERS</span>
+        <span class="mode-title">HIDE &amp; SEEK</span>
+        <span class="mode-desc">Quick match or private room code. 1 seeker, up to 9 hiders, full open world. Caught hiders join the seekers!</span>
         <span class="mode-cta">ENTER LOBBY →</span>
       </button>
     </div>
@@ -151,7 +159,7 @@
       <button class="btn ghost" id="btn-achievements">ACHIEVEMENTS</button>
       <button class="btn ghost" id="btn-settings">SETTINGS</button>
     </nav>
-    <footer class="menu-foot">Non-lethal tagging · No accounts, no downloads · Works offline after first load</footer>
+    <footer class="menu-foot">Open-world hide &amp; seek · 2–10 players · Non-lethal catching · No downloads</footer>
   </section>
 
   <!-- PROFILE SETUP -->
@@ -178,11 +186,11 @@
         <strong id="lobby-code">····</strong>
         <button class="btn small" id="btn-copy-code">COPY</button>
       </div>
-      <p class="muted small" id="lobby-hint">Share the code. The host starts when everyone is ready. One player is chosen as Hunter.</p>
+      <p class="muted small" id="lobby-hint">Share the code — 2 to 10 players. One seeker, everyone else hides.</p>
       <ul id="lobby-players"></ul>
       <div class="row wrap">
         <button class="btn" id="btn-ready">READY</button>
-        <button class="btn primary hidden" id="btn-start-game">START HUNT</button>
+        <button class="btn primary hidden" id="btn-start-game">START HIDE &amp; SEEK</button>
         <button class="btn danger" id="btn-leave-room">LEAVE</button>
       </div>
       <p class="muted small" id="lobby-status"></p>
@@ -230,11 +238,11 @@
     <div class="panel center-panel scroll-panel">
       <h2>HOW TO PLAY</h2>
       <div class="howto-grid">
-        <div><h3>🏃 RUNNERS</h3><p>Survive until extraction opens in the final phase, then reach a glowing ring. Crouch in bushes and parks for camouflage. Sprinting is loud — the Hunter hears it and your footprints give you away.</p></div>
-        <div><h3>🎯 HUNTER</h3><p>You are released after a short head start. Follow sound pings, footprints and the radar. Get close and press TAG — it's non-lethal, they are simply out. Tag everyone before they escape.</p></div>
-        <div><h3>⌨ CONTROLS</h3><p><b>WASD / arrows</b> move · <b>drag / click canvas</b> look · <b>Shift</b> sprint · <b>C</b> crouch · <b>F</b> flashlight · <b>E / Space</b> tag · <b>1/2/3</b> items · <b>Esc</b> pause. On mobile: joystick + buttons, drag right side to look.</p></div>
+        <div><h3>🙈 HIDERS</h3><p>You get 20 seconds while the seeker is blinded — run anywhere in the 720×720m open world: downtown towers, pine forest, hills, market stalls, village houses, parkland, even across the river bridges. Crouch in bushes for camouflage. Survive the seek timer or reach an extraction ring in the final 90 seconds.</p></div>
+        <div><h3>👁 SEEKER</h3><p>Eyes closed for the 20s hide phase. Then follow sound pings, footprints and sight — radar only shows sprinting hiders nearby, so listen! Get close and press CATCH. Caught hiders join your seeker team, so the hunt snowballs.</p></div>
+        <div><h3>⌨ CONTROLS</h3><p><b>WASD / arrows</b> move · <b>drag / click canvas</b> look · <b>Shift</b> sprint · <b>C</b> crouch · <b>F</b> flashlight · <b>E / Space</b> catch · <b>1/2/3</b> items · <b>Esc</b> pause. On mobile: joystick + buttons, drag right side to look.</p></div>
         <div><h3>🧰 ITEMS</h3><p><b>Decoy</b> throws a fake sound. <b>Boost</b> is a short speed burst. <b>Jammer</b> blinds radar and dulls the Hunter's senses for a few seconds.</p></div>
-        <div><h3>🌧 CONDITIONS</h3><p>Night, rain and fog shrink the Hunter's vision — but your flashlight makes you visible from far away. Lamps mark the streets; parks hide you.</p></div>
+        <div><h3>🗺 OPEN WORLD</h3><p>Go anywhere — no invisible walls inside the glowing boundary. Wading the river is slow; bridges are fast. Night, rain and fog shrink seeker vision, but your flashlight gives you away.</p></div>
         <div><h3>⭐ PROGRESSION</h3><p>Earn XP for surviving, escaping, tagging and winning. Level up and unlock achievements. Online results sync to the server leaderboard.</p></div>
       </div>
       <button class="btn ghost" data-back="menu">BACK</button>
@@ -262,9 +270,9 @@
       </label>
       <label class="field"><span>OFFLINE ROUND LENGTH</span>
         <select id="set-round">
-          <option value="180">3 minutes</option>
-          <option value="300">5 minutes (standard)</option>
-          <option value="420">7 minutes</option>
+          <option value="240">4 minutes</option>
+          <option value="360">6 minutes (standard)</option>
+          <option value="480">8 minutes</option>
         </select>
       </label>
       <label class="field"><span>CAMERA SENSITIVITY <b id="sens-value"></b></span>
